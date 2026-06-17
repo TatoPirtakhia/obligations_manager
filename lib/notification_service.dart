@@ -47,34 +47,75 @@ class NotificationService {
   }
 
   Future<void> schedulePaymentReminder(PaymentSchedule schedule) async {
-    final reminderDate = _atNotificationTime(schedule.adjustedPaymentDate);
-    if (reminderDate.isBefore(tz.TZDateTime.now(tz.local))) {
-      return;
-    }
+    final dates = _reminderDates(schedule);
+    for (var index = 0; index < dates.length; index++) {
+      final reminderDate = dates[index];
+      if (reminderDate.isBefore(tz.TZDateTime.now(tz.local))) {
+        continue;
+      }
 
-    await _plugin.zonedSchedule(
-      id: schedule.id,
-      title: 'გადასახადი მოსულია',
-      body:
-          '${schedule.bankName} - ${schedule.obligationTitle}: '
-          '${schedule.amount.toStringAsFixed(2)} ${schedule.currency}',
-      scheduledDate: reminderDate,
-      notificationDetails: const NotificationDetails(
-        android: AndroidNotificationDetails(
-          'payment_reminders',
-          'Payment reminders',
-          channelDescription: 'Local reminders for due obligations',
-          importance: Importance.high,
-          priority: Priority.high,
+      await _plugin.zonedSchedule(
+        id: schedule.id * 10 + index,
+        title: 'გადასახადი მოსულია',
+        body:
+            '${schedule.bankName} - ${schedule.obligationTitle}: '
+            '${schedule.amount.toStringAsFixed(2)} ${schedule.currency}',
+        scheduledDate: reminderDate,
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails(
+            'payment_reminders',
+            'Payment reminders',
+            channelDescription: 'Local reminders for due obligations',
+            importance: Importance.high,
+            priority: Priority.high,
+          ),
+          iOS: DarwinNotificationDetails(),
         ),
-        iOS: DarwinNotificationDetails(),
-      ),
-      androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-      payload: 'schedule:${schedule.id}',
-    );
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        payload: 'schedule:${schedule.id}',
+      );
+    }
   }
 
-  tz.TZDateTime _atNotificationTime(DateTime date) {
-    return tz.TZDateTime(tz.local, date.year, date.month, date.day, 9);
+  List<tz.TZDateTime> _reminderDates(PaymentSchedule schedule) {
+    final dueDate = schedule.adjustedPaymentDate;
+    final startDate = dueDate.subtract(
+      Duration(days: schedule.notificationLeadDays),
+    );
+    final dates = <tz.TZDateTime>[];
+    var cursor = startDate;
+    while (!cursor.isAfter(dueDate)) {
+      dates.add(_atNotificationTime(cursor, schedule.notificationTime));
+      cursor = cursor.add(
+        Duration(days: schedule.notificationRepeatMode == 'weekly' ? 7 : 1),
+      );
+      if (schedule.notificationRepeatMode == 'once') {
+        break;
+      }
+    }
+    if (schedule.notificationRepeatMode != 'once' &&
+        !dates.any(
+          (date) =>
+              date.year == dueDate.year &&
+              date.month == dueDate.month &&
+              date.day == dueDate.day,
+        )) {
+      dates.add(_atNotificationTime(dueDate, schedule.notificationTime));
+    }
+    return dates;
+  }
+
+  tz.TZDateTime _atNotificationTime(DateTime date, String time) {
+    final parts = time.split(':');
+    final hour = int.tryParse(parts.first) ?? 9;
+    final minute = parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0;
+    return tz.TZDateTime(
+      tz.local,
+      date.year,
+      date.month,
+      date.day,
+      hour,
+      minute,
+    );
   }
 }

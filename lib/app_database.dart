@@ -42,6 +42,9 @@ class Obligation {
     required this.numberOfMonths,
     required this.autoAdjustToBusinessDay,
     required this.notificationEnabled,
+    required this.notificationLeadDays,
+    required this.notificationTime,
+    required this.notificationRepeatMode,
     required this.isActive,
     this.note,
   });
@@ -57,6 +60,9 @@ class Obligation {
   final int numberOfMonths;
   final bool autoAdjustToBusinessDay;
   final bool notificationEnabled;
+  final int notificationLeadDays;
+  final String notificationTime;
+  final String notificationRepeatMode;
   final bool isActive;
   final String? note;
 
@@ -73,6 +79,10 @@ class Obligation {
       numberOfMonths: map['numberOfMonths'] as int,
       autoAdjustToBusinessDay: (map['autoAdjustToBusinessDay'] as int) == 1,
       notificationEnabled: (map['notificationEnabled'] as int) == 1,
+      notificationLeadDays: map['notificationLeadDays'] as int? ?? 1,
+      notificationTime: map['notificationTime'] as String? ?? '09:00',
+      notificationRepeatMode:
+          map['notificationRepeatMode'] as String? ?? 'once',
       isActive: (map['isActive'] as int) == 1,
       note: map['note'] as String?,
     );
@@ -84,24 +94,34 @@ class PaymentSchedule {
     required this.id,
     required this.obligationId,
     required this.bankName,
+    this.bankLogoPath,
     required this.obligationTitle,
+    required this.obligationType,
     required this.originalPaymentDate,
     required this.adjustedPaymentDate,
     required this.amount,
     required this.currency,
     required this.status,
+    required this.notificationLeadDays,
+    required this.notificationTime,
+    required this.notificationRepeatMode,
     this.paidAt,
   });
 
   final int id;
   final int obligationId;
   final String bankName;
+  final String? bankLogoPath;
   final String obligationTitle;
+  final String obligationType;
   final DateTime originalPaymentDate;
   final DateTime adjustedPaymentDate;
   final double amount;
   final String currency;
   final PaymentStatus status;
+  final int notificationLeadDays;
+  final String notificationTime;
+  final String notificationRepeatMode;
   final DateTime? paidAt;
 
   factory PaymentSchedule.fromJoinedMap(Map<String, Object?> map) {
@@ -109,12 +129,18 @@ class PaymentSchedule {
       id: map['id'] as int,
       obligationId: map['obligationId'] as int,
       bankName: map['bankName'] as String,
+      bankLogoPath: map['bankLogoPath'] as String?,
       obligationTitle: map['obligationTitle'] as String,
+      obligationType: map['obligationType'] as String,
       originalPaymentDate: DateTime.parse(map['originalPaymentDate'] as String),
       adjustedPaymentDate: DateTime.parse(map['adjustedPaymentDate'] as String),
       amount: (map['amount'] as num).toDouble(),
       currency: map['currency'] as String,
       status: _statusFromMap(map),
+      notificationLeadDays: map['notificationLeadDays'] as int? ?? 1,
+      notificationTime: map['notificationTime'] as String? ?? '09:00',
+      notificationRepeatMode:
+          map['notificationRepeatMode'] as String? ?? 'once',
       paidAt: map['paidAt'] == null
           ? null
           : DateTime.parse(map['paidAt'] as String),
@@ -173,10 +199,25 @@ class AppDatabase {
     final dbPath = await getDatabasesPath();
     _db = await openDatabase(
       p.join(dbPath, 'obligations_manager.db'),
-      version: 1,
+      version: 2,
       onCreate: _create,
+      onUpgrade: _upgrade,
     );
     return _db!;
+  }
+
+  Future<void> _upgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await db.execute(
+        "ALTER TABLE obligations ADD COLUMN notificationLeadDays INTEGER NOT NULL DEFAULT 1",
+      );
+      await db.execute(
+        "ALTER TABLE obligations ADD COLUMN notificationTime TEXT NOT NULL DEFAULT '09:00'",
+      );
+      await db.execute(
+        "ALTER TABLE obligations ADD COLUMN notificationRepeatMode TEXT NOT NULL DEFAULT 'once'",
+      );
+    }
   }
 
   Future<void> _create(Database db, int version) async {
@@ -210,6 +251,9 @@ class AppDatabase {
         note TEXT,
         autoAdjustToBusinessDay INTEGER NOT NULL DEFAULT 1,
         notificationEnabled INTEGER NOT NULL DEFAULT 1,
+        notificationLeadDays INTEGER NOT NULL DEFAULT 1,
+        notificationTime TEXT NOT NULL DEFAULT '09:00',
+        notificationRepeatMode TEXT NOT NULL DEFAULT 'once',
         isActive INTEGER NOT NULL DEFAULT 1,
         createdAt TEXT NOT NULL,
         updatedAt TEXT NOT NULL,
@@ -269,19 +313,20 @@ class AppDatabase {
   Future<void> _seedDefaults(Database db) async {
     final now = DateTime.now().toIso8601String();
     const banks = [
-      'TBC Bank',
-      'Bank of Georgia / BOG',
-      'Liberty Bank',
-      'BasisBank',
-      'Credo Bank',
-      'Cartu Bank',
-      'ProCredit Bank',
-      'Terabank',
-      'სხვა',
+      ('TBC Bank', 'tbc'),
+      ('Bank of Georgia / BOG', 'bog'),
+      ('Liberty Bank', 'liberty'),
+      ('BasisBank', 'basisbank'),
+      ('Credo Bank', 'credo'),
+      ('Cartu Bank', 'cartu'),
+      ('ProCredit Bank', 'procredit'),
+      ('Terabank', 'terabank'),
+      ('სხვა', 'other'),
     ];
     for (final bank in banks) {
       await db.insert('banks', {
-        'name': bank,
+        'name': bank.$1,
+        'logoPath': bank.$2,
         'isDefault': 1,
         'isHidden': 0,
         'createdAt': now,
@@ -350,6 +395,9 @@ class AppDatabase {
     required int numberOfMonths,
     required bool autoAdjustToBusinessDay,
     required bool notificationEnabled,
+    required int notificationLeadDays,
+    required String notificationTime,
+    required String notificationRepeatMode,
     String? note,
   }) async {
     final db = await database;
@@ -366,6 +414,9 @@ class AppDatabase {
       'note': note?.trim().isEmpty ?? true ? null : note!.trim(),
       'autoAdjustToBusinessDay': autoAdjustToBusinessDay ? 1 : 0,
       'notificationEnabled': notificationEnabled ? 1 : 0,
+      'notificationLeadDays': notificationLeadDays,
+      'notificationTime': notificationTime,
+      'notificationRepeatMode': notificationRepeatMode,
       'isActive': 1,
       'createdAt': now,
       'updatedAt': now,
@@ -424,7 +475,14 @@ class AppDatabase {
     final db = await database;
     final rows = await db.rawQuery(
       '''
-      SELECT ps.*, b.name AS bankName, o.title AS obligationTitle
+      SELECT ps.*,
+             b.name AS bankName,
+             b.logoPath AS bankLogoPath,
+             o.title AS obligationTitle,
+             o.type AS obligationType,
+             o.notificationLeadDays AS notificationLeadDays,
+             o.notificationTime AS notificationTime,
+             o.notificationRepeatMode AS notificationRepeatMode
       FROM payment_schedules ps
       JOIN obligations o ON o.id = ps.obligationId
       JOIN banks b ON b.id = o.bankId
@@ -440,7 +498,14 @@ class AppDatabase {
   Future<List<PaymentSchedule>> getPendingNotificationSchedules() async {
     final db = await database;
     final rows = await db.rawQuery('''
-      SELECT ps.*, b.name AS bankName, o.title AS obligationTitle
+      SELECT ps.*,
+             b.name AS bankName,
+             b.logoPath AS bankLogoPath,
+             o.title AS obligationTitle,
+             o.type AS obligationType,
+             o.notificationLeadDays AS notificationLeadDays,
+             o.notificationTime AS notificationTime,
+             o.notificationRepeatMode AS notificationRepeatMode
       FROM payment_schedules ps
       JOIN obligations o ON o.id = ps.obligationId
       JOIN banks b ON b.id = o.bankId
